@@ -182,7 +182,13 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             args+=(--build-name="${GITHUB_REF_NAME#v}" --build-number="$GITHUB_RUN_NUMBER")
           fi
-          flutter build macos "${args[@]}"
+          if ! flutter build macos "${args[@]}" 2>&1 | tee build.log; then
+            # Show the errors on the run page, not only in the log.
+            annotate() { echo "::error title=$1::$(cut -c1-600 | head -c 3500 | awk '{printf "%s%%0A", $0}')"; }
+            grep -iE 'error|undefined|not found' build.log | sort -u | head -20 | annotate 'macOS build errors' || true
+            tail -n 30 build.log | annotate 'End of the macOS build log'
+            exit 1
+          fi
 
       - name: Build disk image
         shell: bash
