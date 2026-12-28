@@ -90,16 +90,16 @@ static void sleep_ms(int ms) {
 }
 
 #ifdef _WIN32
-typedef HANDLE thread_t;
+typedef HANDLE ave_thread_t;
 #define THREAD_RET DWORD WINAPI
 typedef DWORD(WINAPI* thread_fn)(void*);
 #else
-typedef pthread_t thread_t;
+typedef pthread_t ave_thread_t;
 #define THREAD_RET void*
 typedef void* (*thread_fn)(void*);
 #endif
 
-static int thread_start(thread_t* t, thread_fn fn, void* arg) {
+static int thread_start(ave_thread_t* t, thread_fn fn, void* arg) {
 #ifdef _WIN32
   *t = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)fn, arg, 0, NULL);
   if (*t) SetThreadPriority(*t, THREAD_PRIORITY_TIME_CRITICAL);
@@ -109,7 +109,7 @@ static int thread_start(thread_t* t, thread_fn fn, void* arg) {
 #endif
 }
 
-static void thread_join(thread_t t) {
+static void thread_join(ave_thread_t t) {
 #ifdef _WIN32
   WaitForSingleObject(t, INFINITE);
   CloseHandle(t);
@@ -172,7 +172,7 @@ typedef struct stream {
   char device_id[512];
   int loopback, channels, preset, usage;
   sock_t sock;
-  thread_t thread;
+  ave_thread_t thread;
   volatile float volume;
   volatile float peak;
 
