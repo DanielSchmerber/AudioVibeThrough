@@ -69,7 +69,15 @@ jobs:
           echo 'org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G' >> ~/.gradle/gradle.properties
 
       - run: flutter pub get --enforce-lockfile
-      - run: flutter build apk --release
+      # A v1.2.3 tag sets the app version; other builds use pubspec.yaml.
+      - name: Build
+        shell: bash
+        run: |
+          args=(--release)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--build-name="${GITHUB_REF_NAME#v}" --build-number="$GITHUB_RUN_NUMBER")
+          fi
+          flutter build apk "${args[@]}"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -92,7 +100,15 @@ jobs:
           cache: true
 
       - run: flutter pub get --enforce-lockfile
-      - run: flutter build windows --release
+      # A v1.2.3 tag sets the app version; other builds use pubspec.yaml.
+      - name: Build
+        shell: bash
+        run: |
+          args=(--release)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--build-name="${GITHUB_REF_NAME#v}" --build-number="$GITHUB_RUN_NUMBER")
+          fi
+          flutter build windows "${args[@]}"
 
       # Lets the app start on PCs without the Visual C++ Redistributable.
       - name: Bundle Visual C++ runtime
@@ -112,3 +128,61 @@ jobs:
           name: audiovibethrough-windows-x64
           path: build/windows/x64/runner/Release/
           if-no-files-found: error
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $env:GITHUB_REF_NAME.Substring(1)
+          } else {
+            (Select-String -Path pubspec.yaml -Pattern '^version:\s*([^+\s]+)').Matches[0].Groups[1].Value
+          }
+          & $iscc "/DAppVersion=$version" windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      - name: Check that the installer works
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\app"
+          $p = Start-Process build\installer\AudioVibeThrough-Setup.exe -Wait -PassThru `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir"
+          if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
+          foreach ($f in 'audiovibethrough.exe', 'ave_engine.dll', 'flutter_windows.dll', 'msvcp140.dll', 'data\app.so') {
+            if (-not (Test-Path "$dir\$f")) { throw "Missing after install: $f" }
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: audiovibethrough-windows-setup
+          path: build/installer/AudioVibeThrough-Setup.exe
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, android, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: audiovibethrough-android
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: audiovibethrough-windows-setup
+          path: dist
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv dist/app-release.apk "dist/AudioVibeThrough-$GITHUB_REF_NAME.apk"
+          mv dist/AudioVibeThrough-Setup.exe "dist/AudioVibeThrough-$GITHUB_REF_NAME-Setup.exe"
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "AudioVibeThrough $GITHUB_REF_NAME" --generate-notes
