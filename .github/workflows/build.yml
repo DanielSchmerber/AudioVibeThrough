@@ -159,10 +159,77 @@ jobs:
           path: build/installer/AudioVibeThrough-Setup.exe
           if-no-files-found: error
 
+  macos:
+    name: macOS universal
+    # Pinned: newer images ship Xcode versions that Flutter 3.29 predates.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - run: flutter pub get --enforce-lockfile
+      # A v1.2.3 tag sets the app version; other builds use pubspec.yaml.
+      - name: Build
+        shell: bash
+        run: |
+          args=(--release)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--build-name="${GITHUB_REF_NAME#v}" --build-number="$GITHUB_RUN_NUMBER")
+          fi
+          flutter build macos "${args[@]}"
+
+      - name: Build disk image
+        shell: bash
+        run: |
+          mkdir -p build/dmg
+          ditto build/macos/Build/Products/Release/audiovibethrough.app build/dmg/AudioVibeThrough.app
+          ln -s /Applications build/dmg/Applications
+          # hdiutil sometimes fails with "Resource busy" on CI runners.
+          for i in 1 2 3; do
+            hdiutil create -volname AudioVibeThrough -srcfolder build/dmg -format UDZO -ov \
+              build/AudioVibeThrough.dmg && break
+            if [[ $i == 3 ]]; then exit 1; fi
+            sleep 5
+          done
+
+      - name: Check that the disk image works
+        shell: bash
+        run: |
+          mnt="$RUNNER_TEMP/mnt"
+          hdiutil attach build/AudioVibeThrough.dmg -nobrowse -readonly -mountpoint "$mnt"
+          ditto "$mnt/AudioVibeThrough.app" "$RUNNER_TEMP/AudioVibeThrough.app"
+          hdiutil detach "$mnt" || hdiutil detach -force "$mnt"
+          app="$RUNNER_TEMP/AudioVibeThrough.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          engine="$app/Contents/Frameworks/ave_engine.framework/Versions/A/ave_engine"
+          for bin in "$app/Contents/MacOS/audiovibethrough" "$engine"; do
+            lipo "$bin" -verify_arch arm64 x86_64
+          done
+          # Not piped into grep -q: that can break nm's pipe and fail the step.
+          symbols=$(nm -gU "$engine")
+          [[ "$symbols" == *_ave_init* ]] || { echo "Engine functions are not exported"; exit 1; }
+          "$app/Contents/MacOS/audiovibethrough" &
+          pid=$!
+          sleep 15
+          kill -0 "$pid" || { echo "The app exited right after starting"; exit 1; }
+          kill "$pid"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: audiovibethrough-macos
+          path: build/AudioVibeThrough.dmg
+          if-no-files-found: error
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, android, windows]
+    needs: [test, android, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -178,6 +245,11 @@ jobs:
           name: audiovibethrough-windows-setup
           path: dist
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: audiovibethrough-macos
+          path: dist
+
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -185,4 +257,7 @@ jobs:
         run: |
           mv dist/app-release.apk "dist/AudioVibeThrough-$GITHUB_REF_NAME.apk"
           mv dist/AudioVibeThrough-Setup.exe "dist/AudioVibeThrough-$GITHUB_REF_NAME-Setup.exe"
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "AudioVibeThrough $GITHUB_REF_NAME" --generate-notes
+          mv dist/AudioVibeThrough.dmg "dist/AudioVibeThrough-$GITHUB_REF_NAME.dmg"
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "AudioVibeThrough $GITHUB_REF_NAME" \
+            --notes "**Windows:** to use the tablet as a microphone, install the free [VB-CABLE driver](https://vb-audio.com/Cable/)." \
+            --generate-notes

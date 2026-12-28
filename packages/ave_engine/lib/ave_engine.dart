@@ -82,16 +82,20 @@ class AveException implements Exception {
   String toString() => message.isEmpty ? 'Audio engine error $code' : message;
 }
 
-/// Android input presets (ignored on Windows).
+/// Android input presets (ignored elsewhere).
 enum InputPreset { systemDefault, voiceCommunication, unprocessed, voiceRecognition, generic }
 
 class AveEngine {
   AveEngine._();
   static final AveEngine instance = AveEngine._();
 
-  late final DynamicLibrary _lib = Platform.isWindows
-      ? DynamicLibrary.open('ave_engine.dll')
-      : DynamicLibrary.open('libave_engine.so');
+  late final DynamicLibrary _lib = DynamicLibrary.open(
+    Platform.isWindows
+        ? 'ave_engine.dll'
+        : Platform.isMacOS
+            ? 'ave_engine.framework/ave_engine'
+            : 'libave_engine.so',
+  );
 
   late final _init = _lib.lookupFunction<Int32 Function(), int Function()>('ave_init');
   late final _list = _lib.lookupFunction<Pointer<Utf8> Function(Int32), Pointer<Utf8> Function(int)>(
@@ -127,7 +131,7 @@ class AveEngine {
 
   String get lastError => _lastError().toDartString();
 
-  /// Lists devices known to the native backend (WASAPI on Windows).
+  /// Lists devices known to the native backend (WASAPI on Windows, Core Audio on macOS).
   List<AudioDevice> listDevices({required bool playback}) {
     init();
     final p = _list(playback ? 1 : 0);
@@ -143,8 +147,10 @@ class AveEngine {
     }
   }
 
-  /// Capture [deviceId] (or loopback-capture a playback device) and stream to
-  /// [destIp]:[destPort]. Returns a stream handle.
+  /// Capture [deviceId] and stream to [destIp]:[destPort]. Returns a stream
+  /// handle. With [loopback] the system sound is captured: on Windows
+  /// [deviceId] is a playback device, on macOS the input side of a virtual
+  /// audio device such as BlackHole (required there).
   int startSender({
     String deviceId = '',
     bool loopback = false,

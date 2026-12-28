@@ -31,6 +31,11 @@ typedef int sock_t;
 #define sock_close close
 #endif
 
+#ifdef __APPLE__
+#include <IOKit/pwr_mgt/IOPMLib.h>
+#define MA_NO_RUNTIME_LINKING  // the podspec links the audio frameworks
+#endif
+
 #ifdef __ANDROID__
 #include <android/log.h>
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "ave_engine", __VA_ARGS__)
@@ -113,10 +118,20 @@ static void thread_join(thread_t t) {
 #endif
 }
 
-// Keep the PC from going to sleep while a stream thread is alive.
+// Keep the PC from going to sleep while a stream thread is alive. Called with
+// 1 and then 0 on the same thread.
 static void keep_awake(int on) {
 #ifdef _WIN32
   SetThreadExecutionState(on ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) : ES_CONTINUOUS);
+#elif defined(__APPLE__)
+  static __thread IOPMAssertionID assertion = kIOPMNullAssertionID;
+  if (on) {
+    IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn,
+                                CFSTR("AudioVibeThrough is streaming audio"), &assertion);
+  } else if (assertion != kIOPMNullAssertionID) {
+    IOPMAssertionRelease(assertion);
+    assertion = kIOPMNullAssertionID;
+  }
 #else
   (void)on;
 #endif
@@ -216,6 +231,9 @@ static int str_to_id(const char* str, ma_device_id* id) {
 #elif defined(__ANDROID__)
   id->aaudio = (ma_int32)atoi(str);
   return id->aaudio > 0;
+#elif defined(__APPLE__)
+  snprintf(id->coreaudio, sizeof(id->coreaudio), "%s", str);
+  return 1;
 #else
   return 0;
 #endif
@@ -227,6 +245,8 @@ static void id_to_str(const ma_device_id* id, char* out, size_t cap) {
   WideCharToMultiByte(CP_UTF8, 0, (const wchar_t*)id->wasapi, -1, out, (int)cap, NULL, NULL);
 #elif defined(__ANDROID__)
   snprintf(out, cap, "%d", (int)id->aaudio);
+#elif defined(__APPLE__)
+  snprintf(out, cap, "%s", id->coreaudio);
 #else
   (void)id; (void)cap;
 #endif
@@ -332,13 +352,34 @@ static void open_keeper(stream_t* s, const ma_device_id* id) {
   s->keeper_inited = 1;
 }
 
+// Whether the system default device may stand in for the selected one. On
+// macOS system sound comes from a virtual input device, and the default input
+// is the real microphone, which must never be sent in its place.
+static int default_allowed(const stream_t* s) {
+#ifdef __APPLE__
+  return !(s->is_sender && s->loopback);
+#else
+  (void)s;
+  return 1;
+#endif
+}
+
 static int open_device(stream_t* s, int use_selected) {
   ma_device_config cfg;
   ma_device_id id;
   int has_id = use_selected && str_to_id(s->device_id, &id);
+  if (!has_id && !default_allowed(s)) {
+    set_err("No virtual audio device selected to capture system sound from%s", NULL);
+    return 0;
+  }
+#ifdef __APPLE__
+  const int wasapi_loopback = 0;
+#else
+  const int wasapi_loopback = s->loopback;
+#endif
 
   if (s->is_sender) {
-    cfg = ma_device_config_init(s->loopback ? ma_device_type_loopback : ma_device_type_capture);
+    cfg = ma_device_config_init(wasapi_loopback ? ma_device_type_loopback : ma_device_type_capture);
     cfg.capture.format = ma_format_s16;
     cfg.capture.channels = (ma_uint32)s->channels;
     cfg.capture.pDeviceID = has_id ? &id : NULL;
@@ -387,7 +428,7 @@ static int open_device(stream_t* s, int use_selected) {
     return 0;
   }
   s->device_lost = 0;
-  if (s->is_sender && s->loopback) open_keeper(s, has_id ? &id : NULL);
+  if (s->is_sender && wasapi_loopback) open_keeper(s, has_id ? &id : NULL);
   return 1;
 }
 
@@ -412,7 +453,7 @@ static void maybe_reopen(stream_t* s, uint64_t* last_try) {
   if (t - *last_try < 2000) return;
   *last_try = t;
   close_device(s);
-  int use_selected = s->device_failures < 3;
+  int use_selected = s->device_failures < 3 || !default_allowed(s);
   if (open_device(s, use_selected)) {
     s->device_failures = 0;
     s->using_fallback = !use_selected && s->device_id[0];
@@ -715,7 +756,7 @@ FFI_PLUGIN_EXPORT int32_t ave_start_sender(const char* device_id, int32_t loopba
     return -2;
   }
   if (!open_device(s, 1)) {
-    if (!open_device(s, 0)) {
+    if (!default_allowed(s) || !open_device(s, 0)) {
       free_stream(s);
       return -3;
     }

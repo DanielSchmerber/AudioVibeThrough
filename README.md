@@ -1,16 +1,36 @@
-# audiovibethrough
+# AudioVibeThrough
 
-A new Flutter project.
+Stream PC sound to your tablet and use the tablet (and its headset) as a PC microphone.
 
-## Getting Started
+## Download
 
-This project is a starting point for a Flutter application.
+Get the latest version from the [Releases page](https://github.com/DanielSchmerber/AudioVibeThrough/releases/latest):
 
-A few resources to get you started if this is your first Flutter project:
+- **Windows:** `AudioVibeThrough-…-Setup.exe`
+- **Android:** `AudioVibeThrough-….apk`
+- **macOS:** `AudioVibeThrough-….dmg`
 
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
+## Audio drivers
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+### Windows: VB-CABLE
+
+To use the tablet as a microphone on Windows, install the free VB-CABLE driver:
+
+**[Download VB-CABLE](https://vb-audio.com/Cable/)**
+
+Then choose "CABLE Input" as the microphone target in AudioVibeThrough, and "CABLE Output" as the microphone in apps like TeamSpeak or Discord. Sharing PC sound works without the driver.
+
+### macOS: BlackHole
+
+macOS cannot share its sound directly. Install the free [BlackHole 2ch](https://existential.audio/blackhole/) driver and choose it under "Share sound from". Using the tablet as a microphone needs a second virtual device, such as BlackHole 16ch.
+
+## Build from source
+
+Requires Flutter 3.29.2.
+
+```
+flutter pub get
+flutter build windows --release
+flutter build apk --release
+flutter build macos --release
+```

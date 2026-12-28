@@ -128,11 +128,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ? FilledButton.tonal(onPressed: app.requestBatteryExemption, child: const Text('Allow'))
                   : const Icon(Icons.check_circle, color: Colors.green),
             ),
-          if (Platform.isWindows) ...[
+          if (Platform.isWindows || Platform.isMacOS) ...[
             const Divider(),
             _header(t, 'Window'),
             SwitchListTile(
-              title: const Text('Close to tray'),
+              title: Text(Platform.isMacOS ? 'Close to menu bar' : 'Close to tray'),
               subtitle: const Text('Keep streaming in the background when the window is closed.'),
               value: s.closeToTray,
               onChanged: (v) => app.update((s) => s.closeToTray = v),

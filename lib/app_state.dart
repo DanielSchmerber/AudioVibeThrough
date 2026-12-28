@@ -9,11 +9,13 @@ import 'net/control.dart';
 import 'net/discovery.dart';
 import 'net/protocol.dart';
 import 'platform/android_bridge.dart';
+import 'platform/macos_bridge.dart';
 import 'session.dart';
 import 'settings.dart';
 
-const appVersion = '1.0.0';
+const appVersion = '1.1.0';
 const vbCableUrl = 'https://vb-audio.com/Cable/';
+const blackHoleUrl = 'https://existential.audio/blackhole/';
 
 /// Everything the UI needs: discovery, sessions, devices, settings.
 class AppState extends ChangeNotifier implements AudioBackend {
@@ -96,6 +98,8 @@ class AppState extends ChangeNotifier implements AudioBackend {
       final base = Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path;
       return '$base\\AudioVibeThrough\\$name';
     }
+    final home = Platform.environment['HOME'];
+    if (Platform.isMacOS && home != null) return '$home/Library/Logs/AudioVibeThrough/$name';
     return '${Directory.systemTemp.path}/$name';
   }
 
@@ -212,11 +216,38 @@ class AppState extends ChangeNotifier implements AudioBackend {
     } catch (e) {
       engineError = 'Could not list audio devices: $e';
     }
-    // Auto-pick VB-CABLE as the virtual microphone.
-    if (isHost && settings.micSinkId == null && vbCable != null) {
+    if (Platform.isMacOS) {
+      if (isHost) _pickMacDevices();
+    } else if (isHost && settings.micSinkId == null && vbCable != null) {
+      // Auto-pick VB-CABLE as the virtual microphone.
       settings.micSinkId = vbCable!.id;
     }
     notifyListeners();
+  }
+
+  static bool _isMacVirtual(AudioDevice d) {
+    final n = d.name.toLowerCase();
+    return n.contains('blackhole') || n.contains('vb-cable');
+  }
+
+  /// macOS cannot capture an output, so the shared sound comes from a virtual
+  /// device and the microphone needs a second one. A virtual device has the
+  /// same id as input and output.
+  void _pickMacDevices() {
+    if (settings.soundSourceId.isEmpty) {
+      for (final d in inputs) {
+        if (!_isMacVirtual(d) || d.id == settings.micSinkId) continue;
+        settings.soundSourceId = d.id;
+        break;
+      }
+    }
+    if (settings.micSinkId == null) {
+      for (final d in outputs) {
+        if (!_isMacVirtual(d) || d.id == settings.soundSourceId) continue;
+        settings.micSinkId = d.id;
+        break;
+      }
+    }
   }
 
   /// The VB-CABLE playback endpoint ("CABLE Input"), if installed.
@@ -230,6 +261,9 @@ class AppState extends ChangeNotifier implements AudioBackend {
   /// True when the shared sound would be captured from the virtual mic cable
   /// (sound would leak into the mic).
   bool get soundCapturesVirtualMic {
+    if (Platform.isMacOS) {
+      return settings.soundSourceId.isNotEmpty && settings.soundSourceId == settings.micSinkId;
+    }
     final cable = vbCable;
     if (cable == null) return false;
     final src = settings.soundSourceId;
@@ -402,8 +436,9 @@ class AppState extends ChangeNotifier implements AudioBackend {
   List<AudioDevice> devicesFor(StreamKind kind) {
     final localIsSource = kind.isSourceFor(role);
     if (localIsSource) {
-      // Host loopback-captures an output; client captures an input.
-      return isHost ? outputs : inputs;
+      // Host loopback-captures an output (on macOS: a virtual input); client
+      // captures an input.
+      return isHost && !Platform.isMacOS ? outputs : inputs;
     }
     return outputs;
   }
@@ -455,12 +490,21 @@ class AppState extends ChangeNotifier implements AudioBackend {
 
   @override
   Future<int> startSource(StreamKind kind, String host, int port) async {
+    if (Platform.isMacOS) {
+      if (kind == StreamKind.sound && settings.soundSourceId.isEmpty) {
+        throw StateError('No sound source on the Mac. Install BlackHole and pick it under "Share sound from".');
+      }
+      // macOS asks for this for every input device, virtual ones included.
+      micPermission = await MacosBridge.requestMicrophone();
+      notifyListeners();
+      if (!micPermission) throw StateError('Microphone permission denied');
+    }
     final int h;
     if (kind == StreamKind.sound) {
       // Host: capture what an output device is playing.
       h = engine.startSender(
         deviceId: settings.soundSourceId,
-        loopback: Platform.isWindows,
+        loopback: !Platform.isAndroid,
         channels: 2,
         destIp: host,
         destPort: port,
@@ -498,7 +542,7 @@ class AppState extends ChangeNotifier implements AudioBackend {
     } else {
       final sink = settings.micSinkId ?? '';
       if (sink.isEmpty) {
-        throw StateError('No virtual microphone. Install VB-CABLE or pick a "Mic goes to" device.');
+        throw StateError('No virtual microphone. Install ${Platform.isMacOS ? 'a second virtual device' : 'VB-CABLE'} or pick a "Mic goes to" device.');
       }
       h = engine.startReceiver(deviceId: sink, channels: 1, targetMs: 40);
     }

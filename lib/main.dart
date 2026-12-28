@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -10,11 +11,13 @@ import 'settings.dart';
 import 'ui/home.dart';
 import 'ui/theme.dart';
 
+final _isDesktop = Platform.isWindows || Platform.isMacOS;
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final settings = await Settings.load();
 
-  if (Platform.isWindows) {
+  if (_isDesktop) {
     await windowManager.ensureInitialized();
     final profile = Platform.environment['AVT_PROFILE'];
     await windowManager.waitUntilReadyToShow(
@@ -46,10 +49,19 @@ class AvtApp extends StatefulWidget {
 }
 
 class _AvtAppState extends State<AvtApp> with TrayListener, WindowListener {
+  AppLifecycleListener? _lifecycle;
+
   @override
   void initState() {
     super.initState();
-    if (Platform.isWindows) _initDesktop();
+    if (_isDesktop) _initDesktop();
+    if (Platform.isMacOS) {
+      // Every way of quitting (Cmd+Q, Dock, menu bar icon) ends up here.
+      _lifecycle = AppLifecycleListener(onExitRequested: () async {
+        await context.read<AppState>().shutdown();
+        return AppExitResponse.exit;
+      });
+    }
   }
 
   Future<void> _initDesktop() async {
@@ -67,7 +79,8 @@ class _AvtAppState extends State<AvtApp> with TrayListener, WindowListener {
 
   @override
   void dispose() {
-    if (Platform.isWindows) {
+    _lifecycle?.dispose();
+    if (_isDesktop) {
       windowManager.removeListener(this);
       trayManager.removeListener(this);
     }
@@ -80,6 +93,10 @@ class _AvtAppState extends State<AvtApp> with TrayListener, WindowListener {
   }
 
   Future<void> _quit() async {
+    if (Platform.isMacOS) {
+      await windowManager.destroy(); // terminates the app, see onExitRequested
+      return;
+    }
     await context.read<AppState>().shutdown();
     await trayManager.destroy();
     await windowManager.setPreventClose(false);

@@ -100,7 +100,29 @@ class HomeScreen extends StatelessWidget {
               'Apps like TeamSpeak then use "CABLE Output" as their microphone.',
           action: TextButton(onPressed: () => launchUrl(Uri.parse(vbCableUrl)), child: const Text('Get VB-CABLE')),
         ),
-      if (app.isHost && app.vbCable != null && app.soundCapturesVirtualMic)
+      if (Platform.isMacOS && app.isHost && app.settings.soundSourceId.isEmpty)
+        _Banner(
+          icon: Icons.speaker_group_outlined,
+          text: 'macOS cannot share its sound directly. Install the free BlackHole 2ch driver, press refresh and '
+              'choose it under "Share sound from". Then set BlackHole as the Mac sound output, or a Multi-Output '
+              'Device (Audio MIDI Setup) with your speakers and BlackHole to keep hearing it on the Mac.',
+          action: TextButton(onPressed: () => launchUrl(Uri.parse(blackHoleUrl)), child: const Text('Get BlackHole')),
+        ),
+      if (Platform.isMacOS && app.isHost && app.soundCapturesVirtualMic)
+        const _Banner(
+          icon: Icons.warning_amber,
+          text: 'Shared sound and microphone use the same virtual device, so the microphone is sent back to its '
+              'sender. Pick a second virtual device (e.g. BlackHole 16ch or VB-Cable) for the microphone.',
+          error: true,
+        ),
+      if (Platform.isMacOS && !app.micPermission)
+        const _Banner(
+          icon: Icons.mic_off,
+          text: 'macOS blocks audio capture. Allow AudioVibeThrough in System Settings > Privacy & Security > '
+              'Microphone, then restart the app.',
+          error: true,
+        ),
+      if (Platform.isWindows && app.isHost && app.vbCable != null && app.soundCapturesVirtualMic)
         const _Banner(
           icon: Icons.warning_amber,
           text: '"CABLE Input" is your Windows default output, so PC sound is going into the virtual '
@@ -197,8 +219,10 @@ class _DevicePicker extends StatelessWidget {
     final devices = app.devicesFor(kind);
     final selected = app.selectedDevice(kind);
     final isVirtualMicSink = app.isHost && kind == StreamKind.mic;
+    // On a Mac the default input is the real microphone, not the Mac's sound.
+    final needsVirtual = isVirtualMicSink || (Platform.isMacOS && app.isHost);
     final items = <DropdownMenuItem<String>>[
-      if (!isVirtualMicSink) const DropdownMenuItem(value: '', child: Text('System default')),
+      if (!needsVirtual) const DropdownMenuItem(value: '', child: Text('System default')),
       for (final d in devices)
         DropdownMenuItem(
           value: d.id,
@@ -214,7 +238,11 @@ class _DevicePicker extends StatelessWidget {
       child: DropdownButtonFormField<String>(
         isExpanded: true,
         value: value,
-        hint: Text(isVirtualMicSink ? 'Choose "CABLE Input"' : 'System default'),
+        hint: Text(!needsVirtual
+            ? 'System default'
+            : Platform.isMacOS
+                ? 'Choose a virtual device'
+                : 'Choose "CABLE Input"'),
         decoration: InputDecoration(
           labelText: deviceLabel(kind, app.isHost),
           prefixIcon: Icon(kind == StreamKind.sound ? Icons.volume_up_outlined : Icons.mic_none),
@@ -229,6 +257,12 @@ class _DevicePicker extends StatelessWidget {
   }
 
   String? _helper() {
+    if (Platform.isMacOS) {
+      if (!app.isHost) return null;
+      return kind == StreamKind.sound
+          ? 'The Mac sound output must go to this device.'
+          : 'In TeamSpeak/Discord pick this device as microphone.';
+    }
     if (app.isHost && kind == StreamKind.sound) {
       return 'Tip: to mute the PC while streaming, make an unused output the Windows default and share that.';
     }

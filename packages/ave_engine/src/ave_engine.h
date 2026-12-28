@@ -45,8 +45,10 @@ FFI_PLUGIN_EXPORT void ave_free_string(char* s);
 // Last error message (thread-local-ish, valid until next call).
 FFI_PLUGIN_EXPORT const char* ave_last_error(void);
 
-// Capture from a device (or loopback-capture a playback device on Windows)
-// and stream it to dest_ip:dest_port. device_id "" = default device.
+// Capture from a device and stream it to dest_ip:dest_port. device_id "" =
+// default device. loopback=1 captures system sound: on Windows device_id is a
+// playback device; on macOS, which has no loopback, it must be the input side
+// of a virtual device (BlackHole, VB-Cable) and there is no default.
 // input_preset (Android only): 0 default, 1 voice communication (AEC/NS),
 // 2 unprocessed, 3 voice recognition, 4 generic.
 // Returns a handle >= 0 or a negative error.
